@@ -3,7 +3,7 @@ import { MediaItem, safeInterval, safeTimeout } from "@luna/lib";
 
 import { downloadState } from "./downloadBanner";
 import { isDownloaded, markDownloaded } from "./downloadHistory";
-import { fileExists } from "./fs.native";
+import { ensureDir, fileExists, parentDirOf } from "./fs.native";
 import { isQueueBusy } from "./downloadQueue";
 import { getFileName } from "./helpers";
 import { unloads } from "./index.safe";
@@ -21,6 +21,7 @@ let pending: MediaItem | null = null;
 /** Vrai si c'est l'auto-download (et pas un job manuel) qui a levé downloadState.active. */
 let ownedActive = false;
 let lastNoFolderWarn = 0;
+let lastGoneFolderWarn = 0;
 
 function esc(text: string): string {
 	return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -108,6 +109,20 @@ function warnNoFolder(): void {
 	});
 }
 
+function warnFolderGone(folder: string): void {
+	// Dossier par défaut supprimé/déplacé/disque absent : un seul popup
+	// toutes les 30s max, pas un par morceau joué.
+	if (Date.now() - lastGoneFolderWarn < 30000) return;
+	lastGoneFolderWarn = Date.now();
+	void showWin10MsgBox({
+		title: t("job.noFolderT"),
+		text: t("job.noFolder", { folder }),
+		icon: "warning",
+		buttons: [{ id: "ok", label: t("mb.ok"), isDefault: true }],
+		...msgTheme(),
+	});
+}
+
 async function autoDownloadOne(mediaItem: MediaItem) {
 	// Déjà dans l'historique -> skip visible (avant c'était totalement silencieux)
 	if (isDownloaded(mediaItem.id)) {
@@ -117,6 +132,12 @@ async function autoDownloadOne(mediaItem: MediaItem) {
 	const folder = settings.defaultPath;
 	if (folder === undefined) {
 		warnNoFolder();
+		return;
+	}
+	// Dossier cible vérifié avant tout (supprimé/déplacé -> un seul popup,
+	// pas un par morceau joué).
+	if (!(await ensureDir(folder))) {
+		warnFolderGone(folder);
 		return;
 	}
 
@@ -132,6 +153,12 @@ async function autoDownloadOne(mediaItem: MediaItem) {
 		const label = tags.artist && tags.title ? `${tags.artist} – ${tags.title}` : (tags.title ?? `id ${item.id}`);
 		const fileName = await getFileName(item, settings.downloadQuality);
 		const path = [folder, fileName];
+
+		// Sous-dossiers du pathFormat : créés/vérifiés avant le download.
+		if (!(await ensureDir(parentDirOf(path)))) {
+			warnFolderGone(folder);
+			return;
+		}
 
 		// Double sécurité : fichier déjà sur disque -> skip + synchro historique
 		if (await fileExists(path)) {

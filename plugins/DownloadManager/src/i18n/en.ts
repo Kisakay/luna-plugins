@@ -136,6 +136,8 @@ export const en = {
 	"auto.noFolder": "Auto-download: set a default save folder in the settings first.",
 	"auto.saving": "Auto-saving: {label}",
 	"auto.skipped": "Already saved, skipped.",
+	"job.noFolderT": "Download folder unavailable",
+	"job.noFolder": "The download folder is missing or not writable: {folder}. The download was stopped — no files were overwritten.",
 	"ls.quality": "Download quality",
 	"ls.realmax": "Use RealMAX to find the highest quality",
 	"ls.lyrics": "Download lyrics file next to track",
