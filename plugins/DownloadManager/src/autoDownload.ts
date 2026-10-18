@@ -3,9 +3,9 @@ import { MediaItem, safeInterval, safeTimeout } from "@luna/lib";
 
 import { downloadState } from "./downloadBanner";
 import { isDownloaded, markDownloaded } from "./downloadHistory";
-import { ensureDir, fileExists, parentDirOf } from "./fs.native";
+import { ensureDir, fileExists } from "./fs.native";
 import { isQueueBusy } from "./downloadQueue";
-import { formatError, getFileName, stage } from "./helpers";
+import { formatError, getFileName, joinPath, parentDir, stage } from "./helpers";
 import { unloads } from "./index.safe";
 import { settings } from "./Settings";
 import { saveLyricsForTrack } from "./trackLyrics";
@@ -135,8 +135,15 @@ async function autoDownloadOne(mediaItem: MediaItem) {
 		return;
 	}
 	// Dossier cible vérifié avant tout (supprimé/déplacé -> un seul popup,
-	// pas un par morceau joué).
-	if (!(await ensureDir(folder))) {
+	// pas un par morceau joué). Un throw ici (ex: pont IPC) est loggé au lieu
+	// de mourir en "unhandled rejection" silencieux.
+	try {
+		if (!(await stage("ensure-dir", () => ensureDir(String(folder))))) {
+			warnFolderGone(folder);
+			return;
+		}
+	} catch (err) {
+		trace.msg.warn.withContext(`Auto-download failed (ensure-dir) for id ${mediaItem.id} :: ${formatError(err)}`)(err);
 		warnFolderGone(folder);
 		return;
 	}
@@ -152,10 +159,12 @@ async function autoDownloadOne(mediaItem: MediaItem) {
 		const { tags } = await stage("tags", () => item.flacTags());
 		const label = tags.artist && tags.title ? `${tags.artist} – ${tags.title}` : (tags.title ?? `id ${item.id}`);
 		const fileName = await stage("filename", () => getFileName(item, settings.downloadQuality));
-		const path = [folder, fileName];
+		// Chemin en string unique calculé en local : un seul arg simple vers
+		// le natif (plus de tableau [dossier, fichier] ni de parentDirOf via IPC).
+		const path = joinPath(folder, fileName);
 
 		// Sous-dossiers du pathFormat : créés/vérifiés avant le download.
-		if (!(await ensureDir(parentDirOf(path)))) {
+		if (!(await stage("ensure-dir", () => ensureDir(parentDir(path))))) {
 			warnFolderGone(folder);
 			return;
 		}

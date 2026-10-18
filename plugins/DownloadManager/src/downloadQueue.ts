@@ -3,9 +3,9 @@ import { Album, ContextMenu, MediaItem, Playlist, safeInterval, type MediaCollec
 import { t } from "./i18n";
 import { showWin10MsgBox } from "win10ml";
 
-import { formatError, getDownloadFolder, getDownloadPath, getFileName, stage } from "./helpers";
+import { formatError, getDownloadFolder, getDownloadPath, getFileName, joinPath, parentDir, stage } from "./helpers";
 import { isDownloaded, markDownloaded } from "./downloadHistory";
-import { ensureDir, fileExists, parentDirOf } from "./fs.native";
+import { ensureDir, fileExists } from "./fs.native";
 import { saveMetaForTrack } from "./trackMeta";
 import { unloads } from "./index.safe";
 import { DEFAULT_ACCENT, isValidAccent, settings } from "./Settings";
@@ -496,7 +496,7 @@ async function runJob(job: QueueJob) {
 	// un seul avertissement et le job s'arrête proprement.
 	const folderWarned = { value: false };
 	const startBase = job.folderOverride ?? downloadFolder;
-	if (trackCount > 1 && startBase !== undefined && !(await ensureDir(startBase))) {
+	if (trackCount > 1 && startBase !== undefined && !(await stage("ensure-dir", () => ensureDir(String(startBase))))) {
 		if (uiButton && defaultText !== undefined) uiButton.text = defaultText;
 		job.status = "stopped";
 		warnFolderOnce(job, startBase, folderWarned);
@@ -625,7 +625,8 @@ async function runJob(job: QueueJob) {
 					// Deux tracks de la même collection vers le même nom de fichier
 					// -> la 2e obtient " (2)" au lieu d'écraser la 1re sur disque.
 					const fileName = baseFolder !== undefined ? claimUniqueFileName(usedPaths, baseFolder, rawFileName) : rawFileName;
-					const path = baseFolder !== undefined ? [baseFolder, fileName] : await stage("save-dialog", () => getDownloadPath(fileName));
+					// String unique calculée en local (cf. autoDownload : pas de tableau vers le natif).
+					const path = baseFolder !== undefined ? joinPath(baseFolder, fileName) : await stage("save-dialog", () => getDownloadPath(fileName));
 					if (path === undefined) {
 						if (trackKey !== undefined) job.current.delete(trackKey);
 						break;
@@ -634,12 +635,12 @@ async function runJob(job: QueueJob) {
 					// Le dossier parent (dossier choisi + sous-dossiers du pathFormat)
 					// est créé/vérifié ici : un dossier cible indisponible donne UN
 					// seul avertissement par job, pas un popup par track.
-					if (!(await stage("ensure-dir", () => ensureDir(parentDirOf(path))))) {
+					if (!(await stage("ensure-dir", () => ensureDir(parentDir(path))))) {
 						if (trackKey !== undefined) job.current.delete(trackKey);
 						job.failed++;
 						job.done++;
 						setBannerCurrent(job.done - 1, trackCount, `${job.title} — folder unavailable`);
-						warnFolderOnce(job, baseFolder ?? parentDirOf(path), folderWarned);
+						warnFolderOnce(job, baseFolder ?? parentDir(path), folderWarned);
 						notify();
 						paint(job);
 						continue;

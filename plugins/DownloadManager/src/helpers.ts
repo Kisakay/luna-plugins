@@ -47,6 +47,23 @@ export async function stage<T>(name: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Joint deux segments façon path.join, SANS passer par le pont IPC natif.
+ * Le séparateur / est accepté partout par Node (y compris sur Windows),
+ * et on ne fait plus transiter que des strings simples vers le natif.
+ */
+export function joinPath(dir: string, file: string): string {
+	const d = String(dir).replace(/[/\\]+$/, "");
+	return `${d}/${String(file)}`;
+}
+
+/** Dossier parent d'un chemin fichier, calcul local (évite un aller-retour IPC). */
+export function parentDir(filePath: string): string {
+	const p = String(filePath);
+	const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+	return i >= 0 ? p.slice(0, i) : "";
+}
+
+/**
  * Résumé d'erreur copiable incluant la chaîne des causes + stacks.
  * (un "Error: An object could not be cloned." seul ne dit pas QUEL appel a échoué)
  */
@@ -64,6 +81,15 @@ export function formatError(err: unknown, maxStackLines = 6): string {
 				.filter(Boolean);
 			parts.push(`${cur.name}: ${cur.message}${stackLines.length > 0 ? ` @ ${stackLines.join(" <- ")}` : ""}`);
 			cur = (cur as { cause?: unknown }).cause;
+		} else if (typeof DOMException !== "undefined" && cur instanceof DOMException) {
+			// Erreur de structured clone : JSON.stringify donne "{}", on lit name/message/stack.
+			const stackLines = ((cur as unknown as { stack?: string }).stack ?? "")
+				.split("\n")
+				.slice(1, 1 + maxStackLines)
+				.map((l) => l.trim())
+				.filter(Boolean);
+			parts.push(`${cur.name}: ${cur.message}${stackLines.length > 0 ? ` @ ${stackLines.join(" <- ")}` : ""}`);
+			break; // DOMException n'a pas de chaîne cause
 		} else if (typeof cur === "object") {
 			try {
 				parts.push(`object: ${JSON.stringify(cur).slice(0, 500)}`);
