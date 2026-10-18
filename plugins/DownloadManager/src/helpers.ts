@@ -33,3 +33,48 @@ export const renderTagTemplate = (template: string, tags: Record<string, unknown
 	}
 	return out;
 };
+
+/**
+ * Exécute fn en préfixant toute erreur avec le nom de l'étape.
+ * La cause d'origine est préservée (`cause`) pour le diagnostic.
+ */
+export async function stage<T>(name: string, fn: () => Promise<T>): Promise<T> {
+	try {
+		return await fn();
+	} catch (err) {
+		throw new Error(`[${name}] ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+	}
+}
+
+/**
+ * Résumé d'erreur copiable incluant la chaîne des causes + stacks.
+ * (un "Error: An object could not be cloned." seul ne dit pas QUEL appel a échoué)
+ */
+export function formatError(err: unknown, maxStackLines = 6): string {
+	const parts: string[] = [];
+	const seen = new Set<unknown>();
+	let cur: unknown = err;
+	while (cur !== null && cur !== undefined && !seen.has(cur)) {
+		seen.add(cur);
+		if (cur instanceof Error) {
+			const stackLines = (cur.stack ?? "")
+				.split("\n")
+				.slice(1, 1 + maxStackLines)
+				.map((l) => l.trim())
+				.filter(Boolean);
+			parts.push(`${cur.name}: ${cur.message}${stackLines.length > 0 ? ` @ ${stackLines.join(" <- ")}` : ""}`);
+			cur = (cur as { cause?: unknown }).cause;
+		} else if (typeof cur === "object") {
+			try {
+				parts.push(`object: ${JSON.stringify(cur).slice(0, 500)}`);
+			} catch {
+				parts.push("object: <unstringifiable>");
+			}
+			break;
+		} else {
+			parts.push(String(cur).slice(0, 500));
+			break;
+		}
+	}
+	return parts.join(" | caused by: ") || "<empty error>";
+}

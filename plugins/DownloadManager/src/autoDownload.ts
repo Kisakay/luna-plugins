@@ -5,7 +5,7 @@ import { downloadState } from "./downloadBanner";
 import { isDownloaded, markDownloaded } from "./downloadHistory";
 import { fileExists } from "./fs.native";
 import { isQueueBusy } from "./downloadQueue";
-import { getFileName } from "./helpers";
+import { formatError, getFileName, stage } from "./helpers";
 import { unloads } from "./index.safe";
 import { settings } from "./Settings";
 import { saveLyricsForTrack } from "./trackLyrics";
@@ -125,16 +125,16 @@ async function autoDownloadOne(mediaItem: MediaItem) {
 		const originalId = mediaItem.id;
 		let item = mediaItem;
 		if (settings.useRealMAX) {
-			item = (await item.max()) ?? item;
+			item = (await stage("realmax", () => item.max())) ?? item;
 		}
 
-		const { tags } = await item.flacTags();
+		const { tags } = await stage("tags", () => item.flacTags());
 		const label = tags.artist && tags.title ? `${tags.artist} – ${tags.title}` : (tags.title ?? `id ${item.id}`);
-		const fileName = await getFileName(item, settings.downloadQuality);
+		const fileName = await stage("filename", () => getFileName(item, settings.downloadQuality));
 		const path = [folder, fileName];
 
 		// Double sécurité : fichier déjà sur disque -> skip + synchro historique
-		if (await fileExists(path)) {
+		if (await stage("file-exists", () => fileExists(path))) {
 			markDownloaded(originalId, item.id);
 			flashAuto(t("auto.skipped"));
 			return;
@@ -156,17 +156,17 @@ async function autoDownloadOne(mediaItem: MediaItem) {
 			500,
 		);
 		try {
-			await item.download(path, settings.downloadQuality);
+			await stage("download", () => item.download(path, settings.downloadQuality));
 			markDownloaded(originalId, item.id);
 			await saveLyricsForTrack(item, path, label, tags.title);
 			await saveMetaForTrack(item, path, label, tags.title);
 		} catch (err) {
-			trace.msg.warn.withContext(`Auto-download failed for ${label}`)(err);
+			trace.msg.err.withContext(`Auto-download failed (download stage) for ${label} :: ${formatError(err)}`)(err);
 		} finally {
 			clearInterval();
 		}
 	} catch (err) {
-		trace.msg.warn.withContext(`Auto-download failed for id ${mediaItem.id}`)(err);
+		trace.msg.warn.withContext(`Auto-download failed (prepare stage) for id ${mediaItem.id} :: ${formatError(err)}`)(err);
 	} finally {
 		releaseActive();
 		setAutoTaskbarStatus(null);

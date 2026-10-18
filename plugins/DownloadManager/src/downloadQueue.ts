@@ -2,7 +2,7 @@ import { Tracer } from "@luna/core";
 import { Album, ContextMenu, MediaItem, Playlist, safeInterval, type MediaCollection } from "@luna/lib";
 import { t } from "./i18n";
 
-import { getDownloadFolder, getDownloadPath, getFileName } from "./helpers";
+import { formatError, getDownloadFolder, getDownloadPath, getFileName, stage } from "./helpers";
 import { isDownloaded, markDownloaded } from "./downloadHistory";
 import { fileExists } from "./fs.native";
 import { saveMetaForTrack } from "./trackMeta";
@@ -508,84 +508,94 @@ async function runJob(job: QueueJob) {
 				const fallbackLabel = `#${job.done + 1} (id ${mediaItem.id})`;
 				setBannerCurrent(job.done, trackCount, `${job.title} — ${fallbackLabel}`);
 
-				if (settings.useRealMAX) {
-					if (uiButton) uiButton.text = `Checking RealMax...`;
-					setBannerStatus(`Checking RealMax...`);
-					mediaItem = (await mediaItem.max()) ?? mediaItem;
-				}
-
-				if (uiButton) uiButton.text = `Loading tags...`;
-				setBannerStatus(`Loading tags...`);
-				const { tags } = await mediaItem.flacTags();
-				const label = tags.artist && tags.title ? `${tags.artist} – ${tags.title}` : (tags.title ?? fallbackLabel);
-				const trackKey = `${mediaItem.id}:${trackToken++}`;
-				let cover: string | undefined;
+				let label = fallbackLabel;
+				let trackKey: string | undefined;
 				try {
-					cover = await mediaItem.coverUrl();
-				} catch {
-					cover = undefined;
-				}
-				job.current.set(trackKey, { key: trackKey, label, cover });
-				setBannerCurrent(job.done, trackCount, `${job.title} — ${label}`);
+					if (settings.useRealMAX) {
+						if (uiButton) uiButton.text = `Checking RealMax...`;
+						setBannerStatus(`Checking RealMax...`);
+						mediaItem = (await stage("realmax", () => mediaItem.max())) ?? mediaItem;
+					}
 
-				if (uiButton) uiButton.text = `Fetching filename...`;
-				setBannerStatus(`Fetching filename... ${label}`);
-				const fileName = await getFileName(mediaItem, settings.downloadQuality);
+					if (uiButton) uiButton.text = `Loading tags...`;
+					setBannerStatus(`Loading tags...`);
+					const { tags } = await stage("tags", () => mediaItem.flacTags());
+					label = tags.artist && tags.title ? `${tags.artist} – ${tags.title}` : (tags.title ?? fallbackLabel);
+					trackKey = `${mediaItem.id}:${trackToken++}`;
+					let cover: string | undefined;
+					try {
+						cover = await stage("cover", () => mediaItem.coverUrl());
+					} catch {
+						cover = undefined;
+					}
+					job.current.set(trackKey, { key: trackKey, label, cover });
+					setBannerCurrent(job.done, trackCount, `${job.title} — ${label}`);
 
-				if (uiButton) uiButton.text = `Fetching download path...`;
-				const baseFolder = job.folderOverride ?? downloadFolder;
-				const path = baseFolder !== undefined ? [baseFolder, fileName] : await getDownloadPath(fileName);
-				if (path === undefined) break;
+					if (uiButton) uiButton.text = `Fetching filename...`;
+					setBannerStatus(`Fetching filename... ${label}`);
+					const fileName = await stage("filename", () => getFileName(mediaItem, settings.downloadQuality));
 
-				// Double sécurité : le fichier existe déjà sur disque -> skip + synchro historique
-				if (await fileExists(path)) {
-					markDownloaded(originalId, mediaItem.id);
-					job.skipped++;
-					job.done++;
-					setBannerCurrent(job.done - 1, trackCount, `${job.title} — skipped (file exists)`);
-					notify();
-					continue;
-				}
+					if (uiButton) uiButton.text = `Fetching download path...`;
+					const baseFolder = job.folderOverride ?? downloadFolder;
+					const path = baseFolder !== undefined ? [baseFolder, fileName] : await stage("save-dialog", () => getDownloadPath(fileName));
+					if (path === undefined) break;
 
-				if (uiButton) uiButton.text = `Downloading...`;
-				setBannerStatus(`Downloading... ${label}`);
-				setBannerFileProgress(0);
-				const clearInterval = safeInterval(
-					unloads,
-					async () => {
-						const progress = await mediaItem.downloadProgress();
-						if (progress === undefined) return;
-						const { total, downloaded } = progress;
-						const entry = job.current.get(trackKey);
-						if (entry && total !== undefined && downloaded !== undefined) {
-							entry.downloaded = downloaded;
-							entry.total = total;
-						}
-						if (total === undefined || downloaded === undefined) return;
-						const percent = total > 0 ? (downloaded / total) * 100 : 0;
-						uiButton?.elem?.style.setProperty("--progress", `${percent}%`);
-						const downloadedMB = (downloaded / 1048576).toFixed(0);
-						const totalMB = (total / 1048576).toFixed(0);
-						if (uiButton) uiButton.text = `Downloading... ${downloadedMB}/${totalMB}MB ${percent.toFixed(0)}%`;
-						setBannerFileProgress(percent, downloadedMB, totalMB);
-						paint(job);
-					},
-					50,
-				);
-				try {
-					await mediaItem.download(path, settings.downloadQuality);
-					job.succeeded++;
-					markDownloaded(originalId, mediaItem.id);
-					await saveLyricsForTrack(mediaItem, path, label, tags.title);
-					await saveMetaForTrack(mediaItem, path, label, tags.title);
+					// Double sécurité : le fichier existe déjà sur disque -> skip + synchro historique
+					if (await stage("file-exists", () => fileExists(path))) {
+						markDownloaded(originalId, mediaItem.id);
+						job.skipped++;
+						job.done++;
+						setBannerCurrent(job.done - 1, trackCount, `${job.title} — skipped (file exists)`);
+						notify();
+						continue;
+					}
+
+					if (uiButton) uiButton.text = `Downloading...`;
+					setBannerStatus(`Downloading... ${label}`);
+					setBannerFileProgress(0);
+					const clearInterval = safeInterval(
+						unloads,
+						async () => {
+							const progress = await mediaItem.downloadProgress();
+							if (progress === undefined) return;
+							const { total, downloaded } = progress;
+							const entry = trackKey !== undefined ? job.current.get(trackKey) : undefined;
+							if (entry && total !== undefined && downloaded !== undefined) {
+								entry.downloaded = downloaded;
+								entry.total = total;
+							}
+							if (total === undefined || downloaded === undefined) return;
+							const percent = total > 0 ? (downloaded / total) * 100 : 0;
+							uiButton?.elem?.style.setProperty("--progress", `${percent}%`);
+							const downloadedMB = (downloaded / 1048576).toFixed(0);
+							const totalMB = (total / 1048576).toFixed(0);
+							if (uiButton) uiButton.text = `Downloading... ${downloadedMB}/${totalMB}MB ${percent.toFixed(0)}%`;
+							setBannerFileProgress(percent, downloadedMB, totalMB);
+							paint(job);
+						},
+						50,
+					);
+					try {
+						await stage("download", () => mediaItem.download(path, settings.downloadQuality));
+						job.succeeded++;
+						markDownloaded(originalId, mediaItem.id);
+						await saveLyricsForTrack(mediaItem, path, label, tags.title);
+						await saveMetaForTrack(mediaItem, path, label, tags.title);
+					} catch (err) {
+						job.failed++;
+						trace.msg.err.withContext(`Failed to download ${label} :: ${formatError(err)}`)(err);
+						setBannerStatus(`Failed: ${label}`);
+					} finally {
+						clearInterval();
+					}
 				} catch (err) {
+					// Échec de préparation (realmax/tags/cover/filename/dialog/file-exists) :
+					// compté en échec avec l'étape fautive au lieu de tuer tout le job.
 					job.failed++;
-					trace.msg.err.withContext(`Failed to download ${tags.title}`)(err);
-					setBannerStatus(`Failed: ${label}`);
-				} finally {
-					clearInterval();
+					trace.msg.err.withContext(`Failed to prepare ${fallbackLabel} :: ${formatError(err)}`)(err);
+					setBannerStatus(`Failed (prepare): ${fallbackLabel}`);
 				}
-				job.current.delete(trackKey);
+				if (trackKey !== undefined) job.current.delete(trackKey);
 				job.done++;
 				setBannerCurrent(job.done - 1, trackCount, `${job.title} — ${label}`);
 				notify();

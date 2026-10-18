@@ -6,7 +6,10 @@ import { join, parse } from "path";
  * Voir downloadHistory pour la 1re couche de skip (ids en db).
  */
 
-const toPath = (filePath: string | string[]): string => (Array.isArray(filePath) ? join(...filePath) : filePath);
+const toPath = (filePath: string | string[]): string =>
+	// Coercition explicite : le pont IPC natif (structured clone) rejette
+	// tout ce qui n'est pas une string ("An object could not be cloned").
+	Array.isArray(filePath) ? join(...filePath.map((p) => String(p))) : String(filePath);
 
 /** true si le fichier existe déjà sur disque (double sécurité avant download). */
 export const fileExists = async (filePath: string | string[]): Promise<boolean> => {
@@ -23,5 +26,5 @@ export const saveTextFile = async (filePath: string | string[], text: string): P
 	const resolved = toPath(filePath);
 	const parsed = parse(resolved);
 	await mkdir(parsed.dir, { recursive: true });
-	await writeFile(resolved, text, "utf8");
+	await writeFile(resolved, String(text), "utf8");
 };
