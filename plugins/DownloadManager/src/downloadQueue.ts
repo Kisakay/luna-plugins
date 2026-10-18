@@ -3,7 +3,7 @@ import { Album, ContextMenu, MediaItem, Playlist, safeInterval, type MediaCollec
 import { t } from "./i18n";
 import { showWin10MsgBox } from "win10ml";
 
-import { formatError, getDownloadFolder, getDownloadPath, getFileName, joinPath, parentDir, stage } from "./helpers";
+import { formatError, getDownloadFolder, getDownloadPath, getFileName, joinPath, parentDir, safeSleep, stage } from "./helpers";
 import { isDownloaded, markDownloaded } from "./downloadHistory";
 import { ensureDir, fileExists } from "./fs.native";
 import { saveMetaForTrack } from "./trackMeta";
@@ -64,8 +64,6 @@ const MAX_CONCURRENT = 5;
 // TIMEOUT sous la rafale (interceptActionResp.TIMEOUT sur LOAD_SINGLE_MEDIA_ITEM).
 const RESOLVE_RETRIES = 3;
 const RESOLVE_BACKOFF_MS = [1000, 2000, 4000];
-
-const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
 // Le core Luna sérialise le fetch des flux audio côté natif (Semaphore 1),
 // mais des appels `download()` concurrents se marchent dessus : le flux d'une
@@ -183,7 +181,7 @@ async function* resolveEntries(refs: RawRef[]): AsyncGenerator<QueueEntry, unkno
 				break;
 			} catch (err) {
 				trace.msg.warn.withContext(`Resolve id ${ref.id} failed (attempt ${attempt + 1}/${RESOLVE_RETRIES})`)(err);
-				if (attempt + 1 < RESOLVE_RETRIES) await sleep(RESOLVE_BACKOFF_MS[attempt] ?? 4000);
+				if (attempt + 1 < RESOLVE_RETRIES) await safeSleep(unloads, RESOLVE_BACKOFF_MS[attempt] ?? 4000);
 			}
 		}
 		if (item !== undefined) yield { item };
@@ -531,7 +529,7 @@ async function runJob(job: QueueJob) {
 				while (true) {
 					if (downloadState.cancel) break;
 					if (ready.length >= LOOKAHEAD) {
-						await sleep(25);
+						await safeSleep(unloads, 25);
 						continue;
 					}
 					let next: IteratorResult<QueueEntry, unknown>;
@@ -555,7 +553,7 @@ async function runJob(job: QueueJob) {
 				const entry = ready.shift();
 				if (entry !== undefined) return entry;
 				if (genDone) return null;
-				await sleep(10);
+				await safeSleep(unloads, 10);
 			}
 		};
 

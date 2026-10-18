@@ -1,4 +1,5 @@
-import { MediaItem, type redux } from "@luna/lib";
+import { MediaItem, safeTimeout, type redux } from "@luna/lib";
+import type { LunaUnloads } from "@luna/core";
 import { showOpenDialog, showSaveDialog } from "@luna/lib.native";
 import { settings } from "./Settings";
 
@@ -33,6 +34,16 @@ export const renderTagTemplate = (template: string, tags: Record<string, unknown
 	}
 	return out;
 };
+
+/**
+ * Sleep lié aux unloads (via le safeTimeout de @luna/lib) : aucun timer
+ * ne survit au déchargement du plugin, contrairement à un setTimeout brut.
+ * Note : après un unload, la promesse ne se résout tout simplement jamais.
+ */
+export const safeSleep = (unloads: LunaUnloads, ms: number): Promise<void> =>
+	new Promise<void>((res) => {
+		safeTimeout(unloads, res, ms);
+	});
 
 /**
  * Exécute fn en préfixant toute erreur avec le nom de l'étape.

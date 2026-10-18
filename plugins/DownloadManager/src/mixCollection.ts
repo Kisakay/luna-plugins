@@ -3,13 +3,12 @@ import { MediaItem, redux } from "@luna/lib";
 import type { MediaCollection } from "@luna/lib";
 
 import { unloads } from "./index.safe";
+import { safeSleep } from "./helpers";
 
 const { trace } = Tracer("[DownloadManager][Mix]");
 
 type RawRef = { id: NonNullable<Parameters<typeof MediaItem.fromId>[0]>; type: NonNullable<Parameters<typeof MediaItem.fromId>[1]> };
 export type RawMixItem = { item: { id: redux.ItemId }; type: redux.ContentType };
-
-const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
 function storeMixTitle(mixId: redux.ItemId): string | undefined {
 	try {
@@ -154,7 +153,7 @@ async function loadViaRedux(mixId: redux.ItemId): Promise<RawMixItem[] | null> {
 	let lastGrow = Date.now();
 	let expectedTotal: number | null = null;
 	while (Date.now() - start < FIRST_TIMEOUT + 5000) {
-		await sleep(100);
+		await safeSleep(unloads, 100);
 		if (collected.length > lastLen) {
 			lastLen = collected.length;
 			lastGrow = Date.now();
