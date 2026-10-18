@@ -1,13 +1,14 @@
 import { Tracer } from "@luna/core";
 import { Album, ContextMenu, MediaItem, Playlist, safeInterval, type MediaCollection } from "@luna/lib";
 import { t } from "./i18n";
+import { showWin10MsgBox } from "win10ml";
 
 import { formatError, getDownloadFolder, getDownloadPath, getFileName, stage } from "./helpers";
 import { isDownloaded, markDownloaded } from "./downloadHistory";
-import { fileExists } from "./fs.native";
+import { ensureDir, fileExists, parentDirOf } from "./fs.native";
 import { saveMetaForTrack } from "./trackMeta";
 import { unloads } from "./index.safe";
-import { settings } from "./Settings";
+import { DEFAULT_ACCENT, isValidAccent, settings } from "./Settings";
 import { FavoriteTracks } from "./favoriteTracks";
 import { MixCollection } from "./mixCollection";
 import { saveLyricsForTrack } from "./trackLyrics";
@@ -65,6 +66,73 @@ const RESOLVE_RETRIES = 3;
 const RESOLVE_BACKOFF_MS = [1000, 2000, 4000];
 
 const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
+
+// Le core Luna sérialise le fetch des flux audio côté natif (Semaphore 1),
+// mais des appels `download()` concurrents se marchent dessus : le flux d'une
+// track peut atterrir dans le fichier d'une autre (bon nom, bons tags/lyrics
+// mais mauvais audio). On sérialise donc l'écriture fichier ; tout le reste
+// (RealMAX, tags, filenames, lyrics) reste parallèle.
+let downloadSlot: Promise<void> = Promise.resolve();
+
+async function withDownloadSlot<T>(fn: () => Promise<T>): Promise<T> {
+	const prev = downloadSlot;
+	let release!: () => void;
+	downloadSlot = new Promise<void>((res) => (release = res));
+	await prev;
+	try {
+		return await fn();
+	} finally {
+		release();
+	}
+}
+
+/**
+ * Réserve un nom de fichier unique dans le job (appel synchrone : pas
+ * d'entrelacement entre workers). Deux tracks d'une même playlist mappées
+ * vers le même `{artist} - {title}` obtiennent " (2)", " (3)"... au lieu
+ * de s'écraser l'une l'autre sur disque.
+ */
+function claimUniqueFileName(used: Set<string>, baseFolder: string, fileName: string): string {
+	const keyOf = (name: string) => `${baseFolder}\n${name}`;
+	if (!used.has(keyOf(fileName))) {
+		used.add(keyOf(fileName));
+		return fileName;
+	}
+	const slash = fileName.lastIndexOf("/");
+	const dir = slash >= 0 ? fileName.slice(0, slash + 1) : "";
+	const file = slash >= 0 ? fileName.slice(slash + 1) : fileName;
+	const dot = file.lastIndexOf(".");
+	const stem = dot > 0 ? file.slice(0, dot) : file;
+	const ext = dot > 0 ? file.slice(dot) : "";
+	let n = 2;
+	let candidate = `${dir}${stem} (${n})${ext}`;
+	while (used.has(keyOf(candidate))) {
+		n++;
+		candidate = `${dir}${stem} (${n})${ext}`;
+	}
+	used.add(keyOf(candidate));
+	return candidate;
+}
+
+/** Un seul popup d'erreur dossier par job, jamais un par track. */
+function warnFolderOnce(job: QueueJob, folder: string, shown: { value: boolean }): void {
+	if (shown.value) return;
+	shown.value = true;
+	setBannerStatus(`Folder unavailable: ${folder} (${job.title})`);
+	try {
+		const accent = isValidAccent(settings.accent) ? settings.accent : DEFAULT_ACCENT;
+		void showWin10MsgBox({
+			title: t("job.noFolderT"),
+			text: t("job.noFolder", { folder }),
+			icon: "warning",
+			buttons: [{ id: "ok", label: t("mb.ok"), isDefault: true }],
+			theme: settings.winTheme,
+			accent,
+		});
+	} catch (err) {
+		trace.msg.warn.withContext("Cannot show folder warning")(err);
+	}
+}
 
 type FromIdParams = Parameters<typeof MediaItem.fromId>;
 type RawRef = { id: NonNullable<FromIdParams[0]>; type: NonNullable<FromIdParams[1]> };
@@ -423,6 +491,19 @@ async function runJob(job: QueueJob) {
 		return;
 	}
 
+	// Le dossier cible est vérifié UNE fois avant de démarrer (jamais un
+	// popup d'erreur par track) : dossier supprimé/déplacé/disque absent ->
+	// un seul avertissement et le job s'arrête proprement.
+	const folderWarned = { value: false };
+	const startBase = job.folderOverride ?? downloadFolder;
+	if (trackCount > 1 && startBase !== undefined && !(await ensureDir(startBase))) {
+		if (uiButton && defaultText !== undefined) uiButton.text = defaultText;
+		job.status = "stopped";
+		warnFolderOnce(job, startBase, folderWarned);
+		notify();
+		return;
+	}
+
 	job.status = "active";
 	downloadState.active = true;
 	downloadState.cancel = false;
@@ -477,6 +558,10 @@ async function runJob(job: QueueJob) {
 				await sleep(10);
 			}
 		};
+
+		// Noms déjà réservés par ce job (anti-écrasement entre deux tracks
+		// mappées vers le même nom de fichier, voir claimUniqueFileName).
+		const usedPaths = new Set<string>();
 
 		const worker = async () => {
 			while (true) {
@@ -533,15 +618,36 @@ async function runJob(job: QueueJob) {
 
 					if (uiButton) uiButton.text = `Fetching filename...`;
 					setBannerStatus(`Fetching filename... ${label}`);
-					const fileName = await stage("filename", () => getFileName(mediaItem, settings.downloadQuality));
+					const rawFileName = await stage("filename", () => getFileName(mediaItem, settings.downloadQuality));
 
 					if (uiButton) uiButton.text = `Fetching download path...`;
 					const baseFolder = job.folderOverride ?? downloadFolder;
+					// Deux tracks de la même collection vers le même nom de fichier
+					// -> la 2e obtient " (2)" au lieu d'écraser la 1re sur disque.
+					const fileName = baseFolder !== undefined ? claimUniqueFileName(usedPaths, baseFolder, rawFileName) : rawFileName;
 					const path = baseFolder !== undefined ? [baseFolder, fileName] : await stage("save-dialog", () => getDownloadPath(fileName));
-					if (path === undefined) break;
+					if (path === undefined) {
+						if (trackKey !== undefined) job.current.delete(trackKey);
+						break;
+					}
+
+					// Le dossier parent (dossier choisi + sous-dossiers du pathFormat)
+					// est créé/vérifié ici : un dossier cible indisponible donne UN
+					// seul avertissement par job, pas un popup par track.
+					if (!(await stage("ensure-dir", () => ensureDir(parentDirOf(path))))) {
+						if (trackKey !== undefined) job.current.delete(trackKey);
+						job.failed++;
+						job.done++;
+						setBannerCurrent(job.done - 1, trackCount, `${job.title} — folder unavailable`);
+						warnFolderOnce(job, baseFolder ?? parentDirOf(path), folderWarned);
+						notify();
+						paint(job);
+						continue;
+					}
 
 					// Double sécurité : le fichier existe déjà sur disque -> skip + synchro historique
 					if (await stage("file-exists", () => fileExists(path))) {
+						if (trackKey !== undefined) job.current.delete(trackKey);
 						markDownloaded(originalId, mediaItem.id);
 						job.skipped++;
 						job.done++;
@@ -553,10 +659,11 @@ async function runJob(job: QueueJob) {
 					if (uiButton) uiButton.text = `Downloading...`;
 					setBannerStatus(`Downloading... ${label}`);
 					setBannerFileProgress(0);
+					const itemForDownload = mediaItem;
 					const clearInterval = safeInterval(
 						unloads,
 						async () => {
-							const progress = await mediaItem.downloadProgress();
+							const progress = await itemForDownload.downloadProgress();
 							if (progress === undefined) return;
 							const { total, downloaded } = progress;
 							const entry = trackKey !== undefined ? job.current.get(trackKey) : undefined;
@@ -576,11 +683,14 @@ async function runJob(job: QueueJob) {
 						50,
 					);
 					try {
-						await stage("download", () => mediaItem.download(path, settings.downloadQuality));
+						// Écriture fichier sérialisée : un seul download natif à la
+						// fois, sinon le flux d'une track peut atterrir dans le
+						// fichier d'une autre (bon nom/tags, mauvais audio).
+						await stage("download", () => withDownloadSlot(() => itemForDownload.download(path, settings.downloadQuality)));
 						job.succeeded++;
-						markDownloaded(originalId, mediaItem.id);
-						await saveLyricsForTrack(mediaItem, path, label, tags.title);
-						await saveMetaForTrack(mediaItem, path, label, tags.title);
+						markDownloaded(originalId, itemForDownload.id);
+						await saveLyricsForTrack(itemForDownload, path, label, tags.title);
+						await saveMetaForTrack(itemForDownload, path, label, tags.title);
 					} catch (err) {
 						job.failed++;
 						trace.msg.err.withContext(`Failed to download ${label} :: ${formatError(err)}`)(err);

@@ -137,6 +137,8 @@ export const es: EnDict = {
 	"auto.noFolder": "Autodescarga: define primero una carpeta predeterminada en los ajustes.",
 	"auto.saving": "Autoguardando: {label}",
 	"auto.skipped": "Ya guardada, omitida.",
+	"job.noFolderT": "Carpeta de descarga no disponible",
+	"job.noFolder": "La carpeta de descarga falta o no se puede escribir: {folder}. La descarga se detuvo — no se sobrescribió ningún archivo.",
 	"ls.quality": "Calidad de descarga",
 	"ls.realmax": "Usar RealMAX para la máxima calidad",
 	"ls.lyrics": "Descargar archivo de letra junto a la pista",

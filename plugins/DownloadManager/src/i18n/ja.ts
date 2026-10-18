@@ -137,6 +137,8 @@ export const ja: EnDict = {
 	"auto.noFolder": "自動ダウンロード：先に設定で既定の保存フォルダーを指定してください。",
 	"auto.saving": "自動保存中：{label}",
 	"auto.skipped": "保存済みのためスキップ。",
+	"job.noFolderT": "ダウンロードフォルダーが利用できません",
+	"job.noFolder": "ダウンロードフォルダーが存在しないか書き込めません：{folder}。ダウンロードを停止しました — ファイルは上書きされていません。",
 	"ls.quality": "ダウンロード音質",
 	"ls.realmax": "RealMAX で最高音質を探す",
 	"ls.lyrics": "トラックの横に歌詞ファイルをダウンロード",

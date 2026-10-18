@@ -137,6 +137,8 @@ export const zh: EnDict = {
 	"auto.noFolder": "自动下载：请先在设置中指定默认保存文件夹。",
 	"auto.saving": "自动保存：{label}",
 	"auto.skipped": "已保存，跳过。",
+	"job.noFolderT": "下载文件夹不可用",
+	"job.noFolder": "下载文件夹缺失或不可写：{folder}。下载已停止 — 没有覆盖任何文件。",
 	"ls.quality": "下载音质",
 	"ls.realmax": "使用 RealMAX 获得最高音质",
 	"ls.lyrics": "在曲目旁下载歌词文件",
